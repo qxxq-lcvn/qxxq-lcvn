@@ -1,8 +1,9 @@
 name: Blossoms
-# Redraws the corgi walk each morning with your real contributions.
+# Redraws the blossom calendar and streaks from your real GitHub contributions, four times a day.
+# Bot commits made here do not count towards your streak.
 on:
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 permissions:
   contents: write

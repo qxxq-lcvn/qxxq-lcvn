@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
-"""Draw a year of GitHub contributions with a corgi who walks along it and leaves blossoms.
+"""Draw a still picture of your last year on GitHub: a blossom on every active day, plus your streaks.
 
-  python3 tools/contributions.py --sample            made-up year, marked "sample"
   GITHUB_TOKEN=... python3 tools/contributions.py --user YOUR-USERNAME
 
-Writes assets/contributions-light.svg and assets/contributions-dark.svg. Needs only Python 3.
+Every number comes from GitHub's own contribution calendar, which counts commits, pull requests, issues
+and reviews. Writes assets/contributions-light.svg and assets/contributions-dark.svg. Needs only Python 3.
 """
-import argparse, base64, datetime, json, os, pathlib, random, urllib.request
+import argparse, datetime, json, os, urllib.request
 
-HERE = pathlib.Path(__file__).resolve().parent
-OUT = HERE.parent / "assets"
-PETAL = "M0,0 C-15,-9 -14,-27 -5,-32 L0,-26 L5,-32 C14,-27 15,-9 0,0Z"
+from corgi_kit import PETAL, ROOT, corgi, draw
+
+OUT = ROOT / "assets"
 LEVELS = ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
 THEMES = {
-    "light": dict(paper="#fff6f0", cell="#fde6e3", ink="#43262a", soft="#7d5358", grass="#4f7a5b", hill="#f7a9b8",
-                  bloom=[("#ffc9d3", .20), ("#fbb6c6", .25), ("#ef8199", .29), ("#e8803c", .32)]),
-    "dark": dict(paper="#2a1c30", cell="#3b2a42", ink="#ffeef0", soft="#d9b8c4", grass="#3f6249", hill="#6a2a42",
-                 bloom=[("#b77a8c", .20), ("#ef8199", .25), ("#fbb6c6", .29), ("#f0914b", .32)]),
+    "light": dict(paper="#fff6f0", cell="#fde6e3", ink="#43262a", soft="#7d5358", title="#d9455f", grass="#4f7a5b", hill="#f7a9b8", shade=("#5a1f2c", .36),
+                  bloom=[("#ffb3c1", .23), ("#f797ab", .26), ("#ef8199", .29), ("#e8803c", .32)]),
+    "dark": dict(paper="#2a1c30", cell="#3b2a42", ink="#ffeef0", soft="#d9b8c4", title="#ff9db2", grass="#3f6249", hill="#6a2a42", shade=("#0b0614", .7),
+                 bloom=[("#b77a8c", .23), ("#ef8199", .26), ("#fbb6c6", .29), ("#f0914b", .32)]),
 }
-SECONDS = 30          # one walk across the year
-SKIP = 13             # start part-way, so the first look already has blossoms
 STEP, CELL = 16, 13   # grid spacing and square size
-X0, Y0, W, H = 24, 44, 896, 266
+X0, Y0, W, H = 24, 44, 896, 292
 
 
 def fetch(user, token):
     query = """query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{
-      totalContributions weeks{contributionDays{date weekday contributionLevel}}}}}}"""
+      totalContributions weeks{contributionDays{date weekday contributionCount contributionLevel}}}}}}"""
     request = urllib.request.Request(
         "https://api.github.com/graphql", json.dumps({"query": query, "variables": {"u": user}}).encode(),
         {"Authorization": f"bearer {token}", "Content-Type": "application/json", "User-Agent": "corgi-contributions"})
@@ -34,84 +32,82 @@ def fetch(user, token):
         data = json.load(reply)
     if data.get("errors") or not data.get("data", {}).get("user"):
         raise SystemExit(f"GitHub did not return contributions for {user}: {data.get('errors')}")
-    calendar = data["data"]["user"]["contributionsCollection"]["contributionCalendar"]
-    weeks = [[(d["date"], d["weekday"], LEVELS.index(d["contributionLevel"])) for d in w["contributionDays"]]
-             for w in calendar["weeks"]]
-    return weeks, calendar["totalContributions"]
+    return data["data"]["user"]["contributionsCollection"]["contributionCalendar"]
 
 
-def sample():
-    rng = random.Random(2027)
-    day = datetime.date(2026, 1, 4)
-    weeks = []
-    for w in range(52):
-        busy = .25 + .5 * abs(((w + 6) % 26) - 13) / 13
-        week = []
-        for d in range(7):
-            chance = busy * (.45 if d in (0, 6) else 1.15)
-            week.append(((day + datetime.timedelta(w * 7 + d)).isoformat(), d, rng.choice([1, 1, 2, 2, 3, 4]) if rng.random() < chance else 0))
-        weeks.append(week)
-    return weeks, None
+def streaks(days):
+    """Return (dates in the current streak, longest streak). A quiet today does not end a streak until tomorrow."""
+    run, longest = [], 0
+    for i, day in enumerate(days):
+        if day["contributionCount"]:
+            run.append(day["date"])
+            longest = max(longest, len(run))
+        elif i < len(days) - 1:
+            run = []
+    return run, longest
 
 
-def picture(weeks, caption, t):
-    corgi = [base64.b64encode((HERE / f"walk-{n}.png").read_bytes()).decode() for n in "ab"]
-    start, end = -110, W + 20                         # corgi's left edge, off the page at both ends
-    o = [f'<rect width="{W}" height="{H}" rx="22" fill="{t["paper"]}"/>']
-    blooms, month = [], None
+def plural(n):
+    return f"{n:,} day" + ("" if n == 1 else "s")
+
+
+def picture(calendar, t):
+    weeks = [w["contributionDays"] for w in calendar["weeks"]]
+    days = [d for w in weeks for d in w]
+    current, longest = streaks(days)
+    active, total = sum(d["contributionCount"] > 0 for d in days), calendar["totalContributions"]
+    title = (f"My last year on GitHub: current streak {plural(len(current))}, longest streak {plural(longest)}, "
+             f"{plural(active)} active, {total:,} contributions")
+
+    o, month = [f'<rect width="{W}" height="{H}" fill="{t["paper"]}"/>'], None
     for w, week in enumerate(weeks):
         x = X0 + w * STEP + CELL / 2
-        name = datetime.date.fromisoformat(week[0][0]).strftime("%b")
+        name = datetime.date.fromisoformat(week[0]["date"]).strftime("%b")
         if name != month and len(weeks) - w > 2 and (w or len(weeks) < 53):
-            o.append(f'<text x="{x - CELL/2}" y="32" fill="{t["soft"]}">{name}</text>')
+            o.append(f'<text x="{x-CELL/2}" y="32" font-size="13">{name}</text>')
         month = name
-        when = (x - 70 - start) / (end - start) * SECONDS   # the moment the corgi's nose passes
-        flowers = ""
-        for _, d, level in week:
-            y = Y0 + d * STEP + CELL / 2
-            o.append(f'<rect x="{x-CELL/2}" y="{y-CELL/2}" width="{CELL}" height="{CELL}" rx="4" fill="{t["cell"]}"/>')
+        for day in week:
+            y = Y0 + day["weekday"] * STEP + CELL / 2
+            ring = f' stroke="{t["title"]}" stroke-width="2"' if day["date"] in current else ""
+            o.append(f'<rect x="{x-CELL/2}" y="{y-CELL/2}" width="{CELL}" height="{CELL}" rx="4" fill="{t["cell"]}"{ring}/>')
+            level = LEVELS.index(day["contributionLevel"])
             if level:
-                flowers += (f'<use href="#b{level}" transform="translate({x},{y})"/>' )
-        if flowers:
-            blooms.append(f'<g class="b" style="transform-origin:{x}px {Y0+3.5*STEP}px;animation-delay:{when - SKIP:.2f}s">{flowers}</g>')
-    ground = Y0 + 7 * STEP + 82
-    o.append(f'<g clip-path="url(#card)"><path d="M0,{ground-22} C180,{ground-46} 320,{ground-10} 500,{ground-28} C660,{ground-44} 780,{ground-14} {W},{ground-34} V{H} H0Z" fill="{t["hill"]}"/>'
-             f'<path d="M0,{ground-8} C240,{ground-14} 520,{ground-2} {W},{ground-10} V{H} H0Z" fill="{t["grass"]}"/>')
-    o.extend(blooms)
-    o.append(f'<g class="walk"><g class="bob"><image class="fa" href="data:image/png;base64,{corgi[0]}" y="{ground-81}" width="88" height="84"/>'
-             f'<image class="fb" href="data:image/png;base64,{corgi[1]}" y="{ground-81}" width="88" height="84"/></g></g></g>')
-    o.append(f'<text x="{W-24}" y="{H-9}" text-anchor="end" fill="#fff">{caption}</text>')
+                o.append(f'<use href="#b{level}" transform="translate({x},{y})"/>')
+
+    o.append(f'<path filter="url(#s)" d="M0,{H-32} C180,{H-54} 320,{H-20} 500,{H-36} C660,{H-50} 780,{H-24} {W},{H-46} V{H} H0Z" fill="{t["hill"]}"/>'
+             f'<path filter="url(#s)" d="M0,{H-16} C240,{H-22} 520,{H-10} {W},{H-20} V{H} H0Z" fill="{t["grass"]}"/>')
+    stats = [("Current streak", plural(len(current))), ("Longest streak", plural(longest)),
+             ("Active days", f"{active:,}"), ("Contributions", f"{total:,}")]
+    for i, (label, value) in enumerate(stats):
+        x = X0 + i * 180
+        o.append(draw(value, x, 200, 30, t["title"], "start"))
+        if not i:                                    # the outline used for the streak in the grid
+            o.append(f'<rect x="{x+1}" y="217" width="11" height="11" rx="3.500" fill="{t["cell"]}" stroke="{t["title"]}" stroke-width="2"/>')
+        o.append(f'<text x="{x if i else x+19}" y="228" font-size="15">{label}</text>')
+    o.append(f'<g transform="translate({W-78},{H-12}) scale(.33)">{corgi()}</g>')
+
     symbols = "".join(
-        f'<g id="b{i+1}"><g transform="scale({s})">' + "".join(f'<path d="{PETAL}" transform="rotate({72*k})"/>' for k in range(5))
+        f'<g id="b{i+1}" fill="{c}"><g transform="scale({s})">' + "".join(f'<path d="{PETAL}" transform="rotate({72*k})"/>' for k in range(5))
         + f'<circle r="8" fill="{"#fff3d9" if i == 3 else "#d9455f"}"/></g></g>' for i, (c, s) in enumerate(t["bloom"]))
-    for i, (c, _) in enumerate(t["bloom"]):
-        symbols = symbols.replace(f'<g id="b{i+1}">', f'<g id="b{i+1}" fill="{c}">')
-    css = f"""text{{font:600 12px system-ui,-apple-system,'Segoe UI',sans-serif}}
-.b{{animation:bloom {SECONDS}s linear infinite backwards}}
-.walk{{transform:translateX({W-120}px);animation:walk {SECONDS}s linear -{SKIP}s infinite}}
-.bob{{animation:bob .32s ease-in-out infinite alternate}}
-.fb{{opacity:0;animation:step .64s steps(1) infinite}}.fa{{animation:step .64s steps(1) -.32s infinite}}
-@keyframes bloom{{0%{{transform:scale(1,0);opacity:0}}1.2%{{transform:scale(1.1,1.08);opacity:1}}2%,88%{{transform:none;opacity:1}}94%,100%{{transform:translateY(8px);opacity:0}}}}
-@keyframes walk{{from{{transform:translateX({start}px)}}to{{transform:translateX({end}px)}}}}
-@keyframes bob{{to{{transform:translateY(-2px)}}}}
-@keyframes step{{0%{{opacity:0}}50%,100%{{opacity:1}}}}
-@media(prefers-reduced-motion:reduce){{*{{animation:none!important}}}}"""
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img"><title>{caption}. A corgi walks along the year and leaves blossoms.</title>'
-            f'<style>{css}</style><defs>{symbols}<clipPath id="card"><rect width="{W}" height="{H}" rx="22"/></clipPath></defs>{"".join(o)}</svg>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img"><title>{title}</title>'
+            f'<style>text{{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-weight:600;fill:{t["soft"]}}}</style>'
+            f'<defs>{symbols}<clipPath id="card"><rect width="{W}" height="{H}" rx="22"/></clipPath>'
+            f'<filter id="s" x="-15%" y="-15%" width="135%" height="140%"><feDropShadow dx=".8" dy="1.800" stdDeviation="1.500" flood-color="{t["shade"][0]}" flood-opacity="{t["shade"][1]}"/></filter></defs>'
+            f'<g clip-path="url(#card)">{"".join(o)}</g></svg>'), title
+
+
+def save(calendar):
+    OUT.mkdir(exist_ok=True)
+    for mode, theme in THEMES.items():
+        svg, title = picture(calendar, theme)
+        (OUT / f"contributions-{mode}.svg").write_text(svg, encoding="utf-8")
+    print(title)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--user"), p.add_argument("--sample", action="store_true")
+    p.add_argument("--user", required=True)
     a = p.parse_args()
-    if a.sample:
-        weeks, caption = sample()[0], "Sample year"
-    elif a.user and os.environ.get("GITHUB_TOKEN"):
-        weeks, total = fetch(a.user, os.environ["GITHUB_TOKEN"])
-        caption = f"{total:,} contributions in the last year"
-    else:
-        p.error("use --sample, or --user with GITHUB_TOKEN set")
-    OUT.mkdir(exist_ok=True)
-    for mode, theme in THEMES.items():
-        (OUT / f"contributions-{mode}.svg").write_text(picture(weeks, caption, theme))
-    print("drew", len(weeks), "weeks:", caption)
+    if not os.environ.get("GITHUB_TOKEN"):
+        p.error("set GITHUB_TOKEN first")
+    save(fetch(a.user, os.environ["GITHUB_TOKEN"]))
